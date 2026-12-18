@@ -20,6 +20,7 @@ final class Material3Palette {
     private static final int DEFAULT_ERROR = 0xFFB3261E;
     private static final int CACHE_SIZE = 8192;
     private static volatile Material3Palette instance;
+    private static volatile boolean locked;
 
     private final TonalPalette primary;
     private final TonalPalette neutral;
@@ -68,11 +69,23 @@ final class Material3Palette {
      */
     static boolean refresh(Resources res, Context context) {
         synchronized (Material3Palette.class) {
+            if (locked) {
+                return false;
+            }
             Material3Palette previous = instance;
             Material3Palette next = build(res, context);
             instance = next;
             return previous == null || !previous.signature.equals(next.signature);
         }
+    }
+
+    /**
+     * Locks the palette after the first QQ Activity has been prepared. Later
+     * Activities/resumes must reuse it instead of re-reading wallpaper/system
+     * resources, otherwise the whole UI can flip hue when QQ returns from back.
+     */
+    static void lock() {
+        locked = true;
     }
 
     private static Material3Palette build(Resources res, Context context) {

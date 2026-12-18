@@ -11,16 +11,32 @@ import android.graphics.drawable.shapes.RectShape;
 import android.graphics.drawable.shapes.RoundRectShape;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
-import android.view.WindowManager;
+import android.widget.TextView;
+
+import java.util.Collections;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
-/** Squares the rounded dialog cards/buttons used by QQ alerts and similar dialogs. */
+/**
+ * Squares the rounded dialog cards/buttons used by QQ alerts and similar dialogs.
+ * Only actual Dialog windows or alert cards detected by their title are touched;
+ * the main page window is never squared.
+ */
 final class DialogStyler {
     private static final String TAG = "[QQ-M3] ";
+    private static final Map<View, Boolean> DIALOG_ROOTS =
+            Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static final String[] ALERT_TITLES = {
+            "安全提醒", "安全提示", "风险提示", "温馨提示", "系统提示",
+            "账号提醒", "重要提醒", "账号安全提醒"
+    };
+
     private DialogStyler() {
     }
 
@@ -39,140 +55,94 @@ final class DialogStyler {
                         if (window == null) {
                             return;
                         }
-                        final View decor = window.getDecorView();
-                        if (decor == null) {
-                            return;
+                        View decor = window.getDecorView();
+                        if (decor != null) {
+                            markDialogRoot(decor);
                         }
-                        squareOnce(decor);
-                        decor.post(() -> squareOnce(decor));
-                        decor.postDelayed(() -> squareOnce(decor), 180L);
-                        decor.postDelayed(() -> squareOnce(decor), 450L);
                     } catch (Throwable t) {
                         XposedBridge.log(TAG + "dialog square failed: " + t);
                     }
                 }
             });
-            // Dialog-themed Activities and custom popups may not go through
-            // Dialog#show; catch every added window that dims its background.
-            try {
-                Class<?> wmg = XposedHelpers.findClass("android.view.WindowManagerGlobal", cl);
-                XposedBridge.hookAllMethods(wmg, "addView", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        try {
-                            View root = null;
-                            WindowManager.LayoutParams lp = null;
-                            for (Object arg : param.args) {
-                                if (arg instanceof View && root == null) {
-                                    root = (View) arg;
-                                } else if (arg instanceof WindowManager.LayoutParams) {
-                                    lp = (WindowManager.LayoutParams) arg;
-                                }
-                            }
-                            if (root != null && lp != null
-                                    && (lp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
-                                watchDimWindow(root);
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                });
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "skip WindowManagerGlobal#addView: " + t);
-            }
-            XposedBridge.log(TAG + "dialog corner hooks installed");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "skip Dialog#show: " + t);
         }
     }
 
-    private static void watchDimWindow(final View root) {
-        squareOnce(root);
-        root.post(() -> squareOnce(root));
-        root.postDelayed(() -> squareOnce(root), 120L);
-        root.postDelayed(() -> squareOnce(root), 350L);
+    private static void markDialogRoot(final View root) {
+        if (root == null || DIALOG_ROOTS.containsKey(root)) {
+            return;
+        }
+        DIALOG_ROOTS.put(root, Boolean.TRUE);
+        squareTree(root);
+        root.post(() -> squareTree(root));
+        root.postDelayed(() -> squareTree(root), 150L);
+        root.postDelayed(() -> squareTree(root), 450L);
         try {
             root.addOnLayoutChangeListener((v, left, top, right, bottom,
-                                           oldLeft, oldTop, oldRight, oldBottom) -> {
-                if (isDimWindow(v)) {
-                    squareTree(v);
+                                           oldLeft, oldTop, oldRight, oldBottom) -> squareTree(v));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Detect QQ's in-window alert cards by their title text (e.g. 安全提醒). */
+    static void onViewChanged(View view) {
+        if (!(view instanceof TextView)) {
+            return;
+        }
+        try {
+            CharSequence text = ((TextView) view).getText();
+            if (text == null) {
+                return;
+            }
+            String title = text.toString().trim();
+            if (title.isEmpty() || title.length() > 8) {
+                return;
+            }
+            boolean alertTitle = false;
+            for (String candidate : ALERT_TITLES) {
+                if (candidate.equals(title)) {
+                    alertTitle = true;
+                    break;
                 }
-            });
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** True when the view lives in a window that dims everything behind it (dialogs/popups). */
-    static boolean isDimWindow(View view) {
-        if (view == null) {
-            return false;
-        }
-        try {
-            View root = view.getRootView();
-            if (root == null) {
-                return false;
             }
-            ViewGroup.LayoutParams lp = root.getLayoutParams();
-            if (lp instanceof WindowManager.LayoutParams) {
-                return (((WindowManager.LayoutParams) lp).flags
-                        & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0;
+            if (!alertTitle) {
+                return;
+            }
+            final View card = findAlertCard(view);
+            if (card != null && !DIALOG_ROOTS.containsKey(card)) {
+                markDialogRoot(card);
             }
         } catch (Throwable ignored) {
         }
-        return false;
     }
 
-    /**
-     * Called from the View.setBackground hook before the new background is
-     * installed. Returns a replacement drawable when the dialog card/button
-     * background must be squared.
-     */
-    static Drawable squareIncoming(View view, Drawable drawable) {
-        if (view == null || drawable == null || !isDimWindow(view)) {
-            return drawable;
+    private static View findAlertCard(View titleView) {
+        View root = titleView.getRootView();
+        if (root == null) {
+            return null;
         }
-        try {
-            if (drawable instanceof ShapeDrawable
-                    && ((ShapeDrawable) drawable).getShape() instanceof RoundRectShape) {
-                ShapeDrawable square = new ShapeDrawable(new RectShape());
-                square.getPaint().set(((ShapeDrawable) drawable).getPaint());
-                return square;
-            }
-            if (squareDrawable(drawable)) {
-                return drawable;
-            }
-            if (drawable instanceof TintMaskDrawable) {
-                return squareFlat(((TintMaskDrawable) drawable).tintColor());
-            }
-            if (isLargeCard(view)) {
-                return squareFlat(Material3Palette.get().surfacePillColor());
-            }
-        } catch (Throwable ignored) {
+        int rootWidth = root.getWidth();
+        int rootHeight = root.getHeight();
+        if (rootWidth <= 0 || rootHeight <= 0) {
+            return null;
         }
-        return drawable;
-    }
-
-    private static GradientDrawable squareFlat(int color) {
-        GradientDrawable square = new GradientDrawable();
-        square.setShape(GradientDrawable.RECTANGLE);
-        square.setCornerRadius(0f);
-        square.setColor(color);
-        return square;
-    }
-
-    /** Called when a background is set after the dialog is already attached. */
-    static void onBackgroundSet(View view, Drawable drawable) {
-        if (view == null || drawable == null || !isDimWindow(view)) {
-            return;
+        View candidate = null;
+        View current = titleView;
+        for (int depth = 0; current != null && depth < 12; depth++) {
+            if (current != root) {
+                int width = current.getWidth();
+                int height = current.getHeight();
+                if (width > 0 && height > 0
+                        && width >= rootWidth * 0.45f && height >= rootHeight * 0.10f
+                        && width < rootWidth * 0.98f && height < rootHeight * 0.90f) {
+                    candidate = current;
+                }
+            }
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
         }
-        squareBackground(view);
-    }
-
-    private static void squareOnce(View decor) {
-        if (decor == null) {
-            return;
-        }
-        squareTree(decor);
+        return candidate;
     }
 
     private static void squareTree(View view) {
@@ -197,25 +167,84 @@ final class DialogStyler {
             return;
         }
         try {
-            if (drawable instanceof ShapeDrawable
-                    && ((ShapeDrawable) drawable).getShape() instanceof RoundRectShape) {
+            if (isRoundRectShape(drawable)) {
                 final ShapeDrawable square = new ShapeDrawable(new RectShape());
                 square.getPaint().set(((ShapeDrawable) drawable).getPaint());
                 ColorHooks.withoutMapping(() -> view.setBackground(square));
                 return;
             }
-            boolean tinted = drawable instanceof TintMaskDrawable;
-            if ((!squareDrawable(drawable) && isLargeCard(view)) || (tinted && !squareDrawable(drawable))) {
-                // Unknown skin drawable on a dialog card: replace it with a flat
-                // square surface so its rounded mask disappears.
-                int color = tinted
-                        ? ((TintMaskDrawable) drawable).tintColor()
-                        : Material3Palette.get().surfacePillColor();
-                final GradientDrawable square = squareFlat(color);
+            if (squareDrawable(drawable)) {
+                return;
+            }
+            if (drawable instanceof TintMaskDrawable) {
+                final GradientDrawable square = squareFlat(((TintMaskDrawable) drawable).tintColor());
+                ColorHooks.withoutMapping(() -> view.setBackground(square));
+                return;
+            }
+            if (isLargeCard(view)) {
+                final GradientDrawable square = squareFlat(
+                        Material3Palette.get().surfacePillColor());
                 ColorHooks.withoutMapping(() -> view.setBackground(square));
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    /** Called from the View.setBackground hook before a background is installed. */
+    static Drawable squareIncoming(View view, Drawable drawable) {
+        if (view == null || drawable == null || !isTrackedDialogView(view)) {
+            return drawable;
+        }
+        try {
+            if (isRoundRectShape(drawable)) {
+                ShapeDrawable square = new ShapeDrawable(new RectShape());
+                square.getPaint().set(((ShapeDrawable) drawable).getPaint());
+                return square;
+            }
+            if (squareDrawable(drawable)) {
+                return drawable;
+            }
+            if (drawable instanceof TintMaskDrawable) {
+                return squareFlat(((TintMaskDrawable) drawable).tintColor());
+            }
+            if (isLargeCard(view)) {
+                return squareFlat(Material3Palette.get().surfacePillColor());
+            }
+        } catch (Throwable ignored) {
+        }
+        return drawable;
+    }
+
+    static void onBackgroundSet(View view, Drawable drawable) {
+        if (view == null || !isTrackedDialogView(view)) {
+            return;
+        }
+        squareBackground(view);
+    }
+
+    private static boolean isTrackedDialogView(View view) {
+        View current = view;
+        for (int depth = 0; current != null && depth < 20; depth++) {
+            if (DIALOG_ROOTS.containsKey(current)) {
+                return true;
+            }
+            ViewParent parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return false;
+    }
+
+    private static boolean isRoundRectShape(Drawable drawable) {
+        return drawable instanceof ShapeDrawable
+                && ((ShapeDrawable) drawable).getShape() instanceof RoundRectShape;
+    }
+
+    private static GradientDrawable squareFlat(int color) {
+        GradientDrawable square = new GradientDrawable();
+        square.setShape(GradientDrawable.RECTANGLE);
+        square.setCornerRadius(0f);
+        square.setColor(color);
+        return square;
     }
 
     private static boolean squareDrawable(Drawable drawable) {
@@ -240,9 +269,8 @@ final class DialogStyler {
             if (drawable instanceof DrawableWrapper) {
                 return squareDrawable(((DrawableWrapper) drawable).getDrawable());
             }
-            if (drawable instanceof ShapeDrawable
-                    && ((ShapeDrawable) drawable).getShape() instanceof RoundRectShape) {
-                return false; // caller needs view to replace it
+            if (isRoundRectShape(drawable)) {
+                return false;
             }
         } catch (Throwable ignored) {
         }
@@ -256,6 +284,7 @@ final class DialogStyler {
         int rw = root != null ? root.getWidth() : 0;
         int rh = root != null ? root.getHeight() : 0;
         return w > 0 && h > 0 && rw > 0 && rh > 0
-                && w >= rw * 0.45f && h >= rh * 0.12f;
+                && w >= rw * 0.45f && h >= rh * 0.12f
+                && w < rw * 0.98f && h < rh * 0.90f;
     }
 }

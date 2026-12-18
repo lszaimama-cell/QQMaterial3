@@ -24,6 +24,10 @@ final class TintMaskDrawable extends DrawableWrapper {
         paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
     }
 
+    int tintColor() {
+        return paint.getColor();
+    }
+
     @Override
     public void draw(Canvas canvas) {
         Rect bounds = getBounds();

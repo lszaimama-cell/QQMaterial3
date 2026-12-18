@@ -1,4 +1,4 @@
-# QQ Material3（LSPosed 模块，实验版 1.26.0）
+# QQ Material3（LSPosed 模块，实验版 1.27.0）
 
 试着让 QQ 套上一层 Material 3 / Material You 的配色：在 QQ 进程里拦截颜色入口
 （`Paint.setColor`、`Canvas.drawColor`、`Color.parseColor`、资源取色、`ColorStateList`、

@@ -3,6 +3,7 @@ package io.github.qqmaterial3;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.os.Bundle;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -15,6 +16,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public class QQMaterial3Module implements IXposedHookLoadPackage {
     private static final String TAG = "[QQ-M3] ";
+    private static volatile boolean hasResumedOnce = false;
     private static final String[] TARGET_PACKAGES = {
             "com.tencent.mobileqq", // QQ
             "com.tencent.tim",      // TIM (same code base)
@@ -49,6 +51,29 @@ public class QQMaterial3Module implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 XposedBridge.log(TAG + "skip Application#attach: " + t);
             }
+            // Refresh the palette right after super.onCreate and before the
+            // activity's setContentView(), so first-frame colours are correct
+            // without triggering a recreate flash on cold start.
+            try {
+                XposedHelpers.findAndHookMethod(Activity.class, "onCreate", Bundle.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                try {
+                                    ModulePrefs.reload();
+                                    if (param.thisObject instanceof Context) {
+                                        Context context = (Context) param.thisObject;
+                                        ColorHooks.withoutMapping(() ->
+                                                Material3Palette.refresh(context.getResources(), context));
+                                    }
+                                } catch (Throwable t) {
+                                    XposedBridge.log(TAG + "create palette refresh failed: " + t);
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "skip Activity#onCreate: " + t);
+            }
             // Re-check the wallpaper palette whenever a QQ activity comes back
             // to the foreground so entering the app always picks up the current
             // wallpaper without manual custom-colour changes.
@@ -63,12 +88,15 @@ public class QQMaterial3Module implements IXposedHookLoadPackage {
                                 final boolean[] changed = {false};
                                 ColorHooks.withoutMapping(() -> changed[0] =
                                         Material3Palette.refresh(context.getResources(), context));
-                                if (changed[0] && param.thisObject instanceof Activity) {
-                                    // Rebuild the visible UI with the new palette so
-                                    // page backgrounds and the floating bottom bar
-                                    // pick up custom/wallpaper colour changes too.
+                                if (changed[0] && hasResumedOnce
+                                        && param.thisObject instanceof Activity) {
+                                    // Only recreate after the first foreground resume;
+                                    // cold-start palette differences are handled in
+                                    // onCreate before the UI is inflated, avoiding a
+                                    // screen flash when opening QQ from recents.
                                     ((Activity) param.thisObject).recreate();
                                 }
+                                hasResumedOnce = true;
                             }
                         } catch (Throwable t) {
                             XposedBridge.log(TAG + "resume palette refresh failed: " + t);

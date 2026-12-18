@@ -64,6 +64,7 @@ public class QQMaterial3Module implements IXposedHookLoadPackage {
                                         Context context = (Context) param.thisObject;
                                         ColorHooks.withoutMapping(() ->
                                                 Material3Palette.refresh(context.getResources(), context));
+                                        Material3Palette.lock();
                                     }
                                 } catch (Throwable t) {
                                     XposedBridge.log(TAG + "create palette refresh failed: " + t);

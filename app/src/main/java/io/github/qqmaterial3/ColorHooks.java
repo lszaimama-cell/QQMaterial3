@@ -220,6 +220,7 @@ final class ColorHooks {
                 });
 
         PageFadeStyler.install(cl);
+        DialogStyler.install(cl);
 
         XposedBridge.log(TAG + "colour hooks installed");
     }

@@ -565,6 +565,7 @@ final class ColorHooks {
                 return;
             }
             if (drawable instanceof CapsuleDrawable || drawable instanceof TintMaskDrawable) {
+                param.args[0] = DialogStyler.squareIncoming(view, drawable);
                 return;
             }
             boolean bubble = BackgroundTinter.isBubbleLike(drawable);
@@ -573,6 +574,7 @@ final class ColorHooks {
                 param.args[0] = new TintMaskDrawable(drawable,
                         BackgroundTinter.backgroundTintColor());
             }
+            param.args[0] = DialogStyler.squareIncoming(view, (Drawable) param.args[0]);
         }
     };
 

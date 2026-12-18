@@ -12,6 +12,7 @@ import android.graphics.drawable.shapes.RoundRectShape;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -51,10 +52,120 @@ final class DialogStyler {
                     }
                 }
             });
+            // Dialog-themed Activities and custom popups may not go through
+            // Dialog#show; catch every added window that dims its background.
+            try {
+                Class<?> wmg = XposedHelpers.findClass("android.view.WindowManagerGlobal", cl);
+                XposedBridge.hookAllMethods(wmg, "addView", new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            View root = null;
+                            WindowManager.LayoutParams lp = null;
+                            for (Object arg : param.args) {
+                                if (arg instanceof View && root == null) {
+                                    root = (View) arg;
+                                } else if (arg instanceof WindowManager.LayoutParams) {
+                                    lp = (WindowManager.LayoutParams) arg;
+                                }
+                            }
+                            if (root != null && lp != null
+                                    && (lp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) {
+                                watchDimWindow(root);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedBridge.log(TAG + "skip WindowManagerGlobal#addView: " + t);
+            }
             XposedBridge.log(TAG + "dialog corner hooks installed");
         } catch (Throwable t) {
             XposedBridge.log(TAG + "skip Dialog#show: " + t);
         }
+    }
+
+    private static void watchDimWindow(final View root) {
+        squareOnce(root);
+        root.post(() -> squareOnce(root));
+        root.postDelayed(() -> squareOnce(root), 120L);
+        root.postDelayed(() -> squareOnce(root), 350L);
+        try {
+            root.addOnLayoutChangeListener((v, left, top, right, bottom,
+                                           oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (isDimWindow(v)) {
+                    squareTree(v);
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** True when the view lives in a window that dims everything behind it (dialogs/popups). */
+    static boolean isDimWindow(View view) {
+        if (view == null) {
+            return false;
+        }
+        try {
+            View root = view.getRootView();
+            if (root == null) {
+                return false;
+            }
+            ViewGroup.LayoutParams lp = root.getLayoutParams();
+            if (lp instanceof WindowManager.LayoutParams) {
+                return (((WindowManager.LayoutParams) lp).flags
+                        & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * Called from the View.setBackground hook before the new background is
+     * installed. Returns a replacement drawable when the dialog card/button
+     * background must be squared.
+     */
+    static Drawable squareIncoming(View view, Drawable drawable) {
+        if (view == null || drawable == null || !isDimWindow(view)) {
+            return drawable;
+        }
+        try {
+            if (drawable instanceof ShapeDrawable
+                    && ((ShapeDrawable) drawable).getShape() instanceof RoundRectShape) {
+                ShapeDrawable square = new ShapeDrawable(new RectShape());
+                square.getPaint().set(((ShapeDrawable) drawable).getPaint());
+                return square;
+            }
+            if (squareDrawable(drawable)) {
+                return drawable;
+            }
+            if (drawable instanceof TintMaskDrawable) {
+                return squareFlat(((TintMaskDrawable) drawable).tintColor());
+            }
+            if (isLargeCard(view)) {
+                return squareFlat(Material3Palette.get().surfacePillColor());
+            }
+        } catch (Throwable ignored) {
+        }
+        return drawable;
+    }
+
+    private static GradientDrawable squareFlat(int color) {
+        GradientDrawable square = new GradientDrawable();
+        square.setShape(GradientDrawable.RECTANGLE);
+        square.setCornerRadius(0f);
+        square.setColor(color);
+        return square;
+    }
+
+    /** Called when a background is set after the dialog is already attached. */
+    static void onBackgroundSet(View view, Drawable drawable) {
+        if (view == null || drawable == null || !isDimWindow(view)) {
+            return;
+        }
+        squareBackground(view);
     }
 
     private static void squareOnce(View decor) {
@@ -93,16 +204,14 @@ final class DialogStyler {
                 ColorHooks.withoutMapping(() -> view.setBackground(square));
                 return;
             }
-            if (!squareDrawable(drawable) && isLargeCard(view)) {
+            boolean tinted = drawable instanceof TintMaskDrawable;
+            if ((!squareDrawable(drawable) && isLargeCard(view)) || (tinted && !squareDrawable(drawable))) {
                 // Unknown skin drawable on a dialog card: replace it with a flat
                 // square surface so its rounded mask disappears.
-                int color = drawable instanceof TintMaskDrawable
+                int color = tinted
                         ? ((TintMaskDrawable) drawable).tintColor()
                         : Material3Palette.get().surfacePillColor();
-                final GradientDrawable square = new GradientDrawable();
-                square.setShape(GradientDrawable.RECTANGLE);
-                square.setCornerRadius(0f);
-                square.setColor(color);
+                final GradientDrawable square = squareFlat(color);
                 ColorHooks.withoutMapping(() -> view.setBackground(square));
             }
         } catch (Throwable ignored) {

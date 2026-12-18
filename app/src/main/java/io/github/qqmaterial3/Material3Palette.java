@@ -199,13 +199,15 @@ final class Material3Palette {
     int bottomOuterColor() {
         boolean night = (Resources.getSystem().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        return primary.at(night ? 14.0 : 98.0) | 0xFF000000;
+        // Match the page background tint (background mapping uses tone 90/20)
+        // so the floating bar and the themed page share the same colour.
+        return primary.at(night ? 20.0 : 90.0) | 0xFF000000;
     }
 
     int bottomTrackColor() {
         boolean night = (Resources.getSystem().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        return primary.at(night ? 25.0 : 90.0) | 0xFF000000;
+        return primary.at(night ? 20.0 : 90.0) | 0xFF000000;
     }
 
     int bottomSelectedColor() {

@@ -165,6 +165,7 @@ final class ColorHooks {
                     BottomBarStyler.styleIfNeeded(v);
                     BottomBarStyler.styleButtonIfNeeded(v);
                     BottomBarStyler.styleSendIfNeeded(v);
+                    DialogStyler.onViewChanged(v);
                 }
             }
         });
@@ -189,6 +190,7 @@ final class ColorHooks {
             protected void afterHookedMethod(MethodHookParam param) {
                 if (param.thisObject instanceof View) {
                     BottomBarStyler.styleButtonIfNeeded((View) param.thisObject);
+                    DialogStyler.onViewChanged((View) param.thisObject);
                 }
             }
         });
